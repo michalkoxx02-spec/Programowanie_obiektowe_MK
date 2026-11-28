@@ -4,69 +4,127 @@ from sklearn.cluster import KMeans, DBSCAN
 import pyransac3d as pyrsc
 
 
-def generate_xyz(filename="chmury_lab2.xyz"):
+def generuj_plik(filename):
     n = 5000
-    pozioma = np.column_stack((np.random.uniform(0, 10, n), np.random.uniform(0, 5, n), np.zeros(n)))
-    pionowa = np.column_stack((np.random.uniform(25, 35, n), np.zeros(n), np.random.uniform(0, 4, n)))
-    t = np.random.uniform(0, 2 * np.pi, n)
-    cylinder = np.column_stack((3 * np.cos(t), 25 + 3 * np.sin(t), np.random.uniform(0, 8, n)))
-    np.savetxt(filename, np.vstack((pozioma, pionowa, cylinder)), fmt="%.4f")
+    punkty = []
+
+    x1 = np.random.uniform(0, 10, n)
+    y1 = np.random.uniform(0, 5, n)
+    z1 = np.zeros(n)
+    punkty.extend(zip(x1, y1, z1))
+
+    x2 = np.random.uniform(25, 35, n)
+    y2 = np.zeros(n)
+    z2 = np.random.uniform(0, 4, n)
+    punkty.extend(zip(x2, y2, z2))
+
+    kat = np.random.uniform(0, 2 * np.pi, n)
+    x3 = 3 * np.cos(kat)
+    y3 = 25 + 3 * np.sin(kat)
+    z3 = np.random.uniform(0, 8, n)
+    punkty.extend(zip(x3, y3, z3))
+
+    with open(filename, 'w', newline='') as csvfile:
+        writer = csv.writer(csvfile, delimiter=' ')
+        for p in punkty:
+            writer.writerow(p)
 
 
-def load_xyz(filename):
-    with open(filename) as f:
-        for row in csv.reader(f, delimiter=" "):
-            yield float(row[0]), float(row[1]), float(row[2])
+def xyz_reader(filename):
+    with open(filename, newline='') as csvfile:
+        reader = csv.reader(csvfile, delimiter=' ')
+        for x, y, z in reader:
+            yield (float(x), float(y), float(z))
 
 
-def ransac_plane(points, thresh=0.05, iters=300):
-    best_n, best_d, best_count = None, None, 0
+def ransac_plane(points, thresh=0.05, max_iter=300):
+    best_W = np.zeros(3)
+    best_D = 0.0
+    best_model_size = 0
 
-    for _ in range(iters):
-        p1, p2, p3 = points[np.random.choice(len(points), 3, replace=False)]
-        n = np.cross(p2 - p1, p3 - p1)
-        norm = np.linalg.norm(n)
-        if norm == 0:
+    for _ in range(max_iter):
+        idx = np.random.choice(len(points), 3, replace=False)
+        A = points[idx[0]]
+        B = points[idx[1]]
+        C = points[idx[2]]
+
+        vec_vA = A - C
+        vec_vB = B - C
+
+        norm_vA = np.linalg.norm(vec_vA)
+        norm_vB = np.linalg.norm(vec_vB)
+        if norm_vA == 0 or norm_vB == 0:
             continue
 
-        n = n / norm
-        d = -np.dot(n, p1)
-        count = np.sum(np.abs(points @ n + d) < thresh)
+        vec_uA = vec_vA / norm_vA
+        vec_uB = vec_vB / norm_vB
 
-        if count > best_count:
-            best_n, best_d, best_count = n, d, count
+        W = np.cross(vec_uA, vec_uB)
+        norm_W = np.linalg.norm(W)
+        if norm_W == 0:
+            continue
 
-    return best_n, best_d
+        D = -np.sum(np.multiply(W, C))
+
+        wx, wy, wz = W[0], W[1], W[2]
+        distance_all_points = (wx * points[:, 0] + wy * points[:, 1] + wz * points[:, 2] + D) / norm_W
+
+        inliers = np.where(np.abs(distance_all_points) <= thresh)[0]
+        current_model_size = len(inliers)
+
+        if current_model_size > best_model_size:
+            best_model_size = current_model_size
+            best_W = W / norm_W
+            best_D = D / norm_W
+
+    return best_W, best_D
 
 
-def check_plane(points, n, d):
-    norm = np.linalg.norm(n)
-    n, d = n / norm, d / norm
-    mean_dist = np.mean(np.abs(points @ n + d))
+def sprawdz_chmure(points, W, D):
+    norm_W = np.linalg.norm(W)
+    W = W / norm_W
+    D = D / norm_W
 
-    if mean_dist > 0.05:
-        status = "nie jest płaszczyzną"
-    elif abs(n[2]) > 0.9:
-        status = "płaszczyzna pozioma"
+    wx, wy, wz = W[0], W[1], W[2]
+    distances = np.abs(wx * points[:, 0] + wy * points[:, 1] + wz * points[:, 2] + D)
+    srednia = np.mean(distances)
+
+    if srednia > 0.05:
+        wynik = "nie jest płaszczyzną"
+    elif abs(wz) > 0.9:
+        wynik = "płaszczyzna pozioma"
     else:
-        status = "płaszczyzna pionowa"
+        wynik = "płaszczyzna pionowa"
 
-    print(f"Normalny: {np.round(n, 3)} -> {status}")
+    print(f"Wektor normalny: [{wx:.3f}, {wy:.3f}, {wz:.3f}] -> {wynik}")
 
 
-generate_xyz()
-cloud = np.array(list(load_xyz("chmury_lab2.xyz")))
+generuj_plik('chmury_lab2.xyz')
+
+X = np.array(list(xyz_reader('chmury_lab2.xyz')))
+
+clusterer = KMeans(n_clusters=3, n_init=10)
+y_pred = clusterer.fit_predict(X)
+
+klaster_0 = X[y_pred == 0]
+klaster_1 = X[y_pred == 1]
+klaster_2 = X[y_pred == 2]
 
 print("K-Means + własny RANSAC:")
-labels_km = KMeans(n_clusters=3, n_init=10, random_state=42).fit_predict(cloud)
-for k in range(3):
-    pts = cloud[labels_km == k]
-    n, d = ransac_plane(pts)
-    check_plane(pts, n, d)
+for chmura in [klaster_0, klaster_1, klaster_2]:
+    wektor, wyraz_d = ransac_plane(chmura)
+    sprawdz_chmure(chmura, wektor, wyraz_d)
+
+dbscan = DBSCAN(eps=1.0, min_samples=10)
+y_pred_db = dbscan.fit_predict(X)
 
 print("\nDBSCAN + pyransac3d:")
-labels_db = DBSCAN(eps=1.0, min_samples=10).fit_predict(cloud)
-for k in set(labels_db) - {-1}:
-    pts = cloud[labels_db == k]
-    eq, _ = pyrsc.Plane().fit(pts, thresh=0.05, maxIteration=300)
-    check_plane(pts, np.array(eq[:3]), eq[3])
+for etykieta in np.unique(y_pred_db):
+    if etykieta == -1:
+        continue
+    chmura = X[y_pred_db == etykieta]
+    plane = pyrsc.Plane()
+    best_eq, best_inliers = plane.fit(chmura, thresh=0.05, maxIteration=300)
+    wektor = np.array(best_eq[:3])
+    wyraz_d = best_eq[3]
+    sprawdz_chmure(chmura, wektor, wyraz_d)
